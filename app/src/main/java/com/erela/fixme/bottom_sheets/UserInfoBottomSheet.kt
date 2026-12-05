@@ -48,6 +48,7 @@ class UserInfoBottomSheet(context: Context) : BottomSheetDialog(context) {
                 1 -> if (context.getString(R.string.lang) == "in") "Manajer/Asisten Manajer/Admin" else "Manager/Assistant Manager/Administrator"
                 2 -> "Supervisor"
                 3 -> if (context.getString(R.string.lang) == "in") "Teknisi" else "Technician"
+                5 -> "Deviation"
                 else -> if (context.getString(R.string.lang) == "in") "Staf/Pelapor" else "Staff/Reporter"
             }
             departmentText.text = userData.dept

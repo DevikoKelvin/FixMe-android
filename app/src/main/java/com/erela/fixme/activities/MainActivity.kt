@@ -373,6 +373,19 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
+
+                5 -> {
+                    privilegeContainer.background = ContextCompat.getDrawable(
+                        applicationContext, R
+                            .drawable.toolbar_background_supervisor
+                    )
+                    privilegeText.text = "Deviation"
+                    privilegeText.setTextColor(
+                        ContextCompat.getColor(
+                            applicationContext, R.color.black
+                        )
+                    )
+                }
             }
             val currentDateTime = LocalDateTime.now()
             greetingText.text =
