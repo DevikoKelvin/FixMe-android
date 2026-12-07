@@ -23,8 +23,12 @@ import com.erela.fixme.helpers.UserDataHelper
 import com.erela.fixme.helpers.enableEdgeToEdgeOpaqueNav
 import com.erela.fixme.objects.ac.AcTaskItem
 import com.erela.fixme.viewmodel.AcMaintenanceViewModel
+import com.google.android.material.datepicker.MaterialDatePicker
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInListener {
     private val binding: ActivityAcTaskListBinding by lazy {
@@ -37,6 +41,14 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
     private val loadingDialog: LoadingDialog by lazy { LoadingDialog(this) }
     private var allTasks: List<AcTaskItem> = emptyList()
     private var searchQuery = ""
+
+    // UTC midnight millis, which is what MaterialDatePicker hands back; null = no bound.
+    private var fromMillis: Long? = null
+    private var toMillis: Long? = null
+    private val utc = TimeZone.getTimeZone("UTC")
+    private val isoDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = utc }
+    private val shownDate =
+        SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("id-ID")).apply { timeZone = utc }
     private val barcodeLauncher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null) {
             val userId = UserDataHelper(this).getUserData().id
@@ -80,6 +92,13 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
                     return true
                 }
             })
+            dateFrom.setOnClickListener { pickDate(isStart = true) }
+            dateTo.setOnClickListener { pickDate(isStart = false) }
+            clearDateFilter.setOnClickListener {
+                fromMillis = null
+                toMillis = null
+                onDateRangeChanged()
+            }
             // The centred title would sit under the expanded search field.
             searchItem.setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
                 override fun onMenuItemActionExpand(item: MenuItem): Boolean {
@@ -260,17 +279,70 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
-    /** Shows allTasks narrowed by the search text: every word must hit some field of the unit. */
+    /** Same picker and wording as the Case List date filter; either bound may stay empty. */
+    private fun pickDate(isStart: Boolean) {
+        val id = getString(R.string.lang) == "in"
+        val picker = MaterialDatePicker.Builder.datePicker()
+            .setTitleText(
+                if (isStart) (if (id) "Pilih Tanggal Dimulai" else "Select Start Date")
+                else (if (id) "Pilih Tanggal Akhir" else "Select End Date")
+            )
+            .setSelection(
+                (if (isStart) fromMillis else toMillis) ?: MaterialDatePicker.todayInUtcMilliseconds()
+            )
+            .build()
+        picker.addOnPositiveButtonClickListener { selection ->
+            val crossed = if (isStart) toMillis?.let { selection > it }
+            else fromMillis?.let { selection < it }
+            if (crossed == true) {
+                CustomToast.getInstance(this)
+                    .setMessage(
+                        if (id) "Tanggal akhir tidak boleh kurang dari tanggal awal"
+                        else "End date cannot be earlier than start date"
+                    )
+                    .setFontColor(getColor(R.color.custom_toast_font_failed))
+                    .setBackgroundColor(getColor(R.color.custom_toast_background_failed))
+                    .show()
+                return@addOnPositiveButtonClickListener
+            }
+            if (isStart) fromMillis = selection else toMillis = selection
+            onDateRangeChanged()
+        }
+        picker.show(supportFragmentManager, "AC_DATE")
+    }
+
+    private fun onDateRangeChanged() {
+        binding.apply {
+            val placeholder = getString(R.string.date_placeholder)
+            dateFromText.text = fromMillis?.let(shownDate::format) ?: placeholder
+            dateToText.text = toMillis?.let(shownDate::format) ?: placeholder
+            clearDateFilter.visibility =
+                if (fromMillis == null && toMillis == null) View.GONE else View.VISIBLE
+            showTasks()
+            rvTasks.scrollToPosition(0)
+        }
+    }
+
+    /**
+     * Shows allTasks narrowed by the search text (every word must hit some field of the unit)
+     * and by the date range (the unit's schedule window must overlap it).
+     */
     private fun showTasks() {
         // The shimmer owns the screen while loading; the result observer calls this again.
         if (viewModel.isLoading.value == true) return
         val words = searchQuery.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val tasks = if (words.isEmpty()) allTasks else allTasks.filter { t ->
-            val haystack = listOf(
-                t.acCode, t.location, t.detail, t.area, t.floor, t.brand, t.modelType,
-                t.assignedTechnician, t.scheduleName
-            ).joinToString(" ") { it.orEmpty() }.lowercase()
-            words.all { it in haystack }
+        val from = fromMillis?.let(isoDate::format)
+        val to = toMillis?.let(isoDate::format)
+        val tasks = allTasks.filter { t ->
+            // ISO dates compare as text; take(10) drops any time part.
+            (from == null || t.dateEnd.take(10) >= from) &&
+                    (to == null || t.dateStart.take(10) <= to) &&
+                    (words.isEmpty() || listOf(
+                        t.acCode, t.location, t.detail, t.area, t.floor, t.brand, t.modelType,
+                        t.assignedTechnician, t.scheduleName
+                    ).joinToString(" ") { it.orEmpty() }.lowercase().let { h ->
+                        words.all { it in h }
+                    })
         }
         binding.apply {
             rvTasks.visibility = if (tasks.isEmpty()) View.GONE else View.VISIBLE

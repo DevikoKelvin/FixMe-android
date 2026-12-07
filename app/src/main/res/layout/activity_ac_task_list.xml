@@ -30,6 +30,79 @@
             android:textStyle="bold" />
     </androidx.appcompat.widget.Toolbar>
 
+    <!-- Same date pills as the Case List filter sheet; filters by the schedule window. -->
+    <LinearLayout
+        android:id="@+id/dateFilterRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="@dimen/activity_horizontal_margin"
+        android:paddingTop="8dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@+id/toolBar">
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/dateFrom"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/bottom_sheet_padding_bottom"
+            android:layout_weight="1"
+            app:cardCornerRadius="50dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/form_field_stroke"
+            app:strokeWidth="2dp">
+
+            <TextView
+                android:id="@+id/dateFromText"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="@string/date_placeholder"
+                android:textColor="@color/ink"
+                android:textSize="@dimen/text_size_medium" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="@dimen/card_corner_radius"
+            android:text="@string/date_to"
+            android:textColor="@color/ink"
+            android:textSize="@dimen/text_size_medium"
+            android:textStyle="bold" />
+
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/dateTo"
+            android:layout_width="0dp"
+            android:layout_height="@dimen/bottom_sheet_padding_bottom"
+            android:layout_weight="1"
+            app:cardCornerRadius="50dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/form_field_stroke"
+            app:strokeWidth="2dp">
+
+            <TextView
+                android:id="@+id/dateToText"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="@string/date_placeholder"
+                android:textColor="@color/ink"
+                android:textSize="@dimen/text_size_medium" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <ImageView
+            android:id="@+id/clearDateFilter"
+            android:layout_width="@dimen/bottom_sheet_padding_bottom"
+            android:layout_height="@dimen/bottom_sheet_padding_bottom"
+            android:contentDescription="@string/clear_filter"
+            android:padding="12dp"
+            android:src="@drawable/baseline_close_24"
+            android:visibility="gone"
+            app:tint="@color/ink" />
+    </LinearLayout>
+
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipeRefresh"
         android:layout_width="match_parent"
@@ -37,7 +110,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/toolBar">
+        app:layout_constraintTop_toBottomOf="@+id/dateFilterRow">
 
         <LinearLayout
             android:layout_width="match_parent"
