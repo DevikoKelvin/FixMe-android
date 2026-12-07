@@ -2,9 +2,11 @@ package com.erela.fixme.activities
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.MenuItem
 import android.view.View
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SearchView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -19,6 +21,7 @@ import com.erela.fixme.databinding.ActivityAcTaskListBinding
 import com.erela.fixme.dialogs.LoadingDialog
 import com.erela.fixme.helpers.UserDataHelper
 import com.erela.fixme.helpers.enableEdgeToEdgeOpaqueNav
+import com.erela.fixme.objects.ac.AcTaskItem
 import com.erela.fixme.viewmodel.AcMaintenanceViewModel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -32,6 +35,8 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
     private val viewModel: AcMaintenanceViewModel by viewModels()
     private lateinit var taskAdapter: AcTaskAdapter
     private val loadingDialog: LoadingDialog by lazy { LoadingDialog(this) }
+    private var allTasks: List<AcTaskItem> = emptyList()
+    private var searchQuery = ""
     private val barcodeLauncher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null) {
             val userId = UserDataHelper(this).getUserData().id
@@ -59,6 +64,34 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
     private fun setupUI() {
         binding.apply {
             toolBar.setNavigationOnClickListener { finish() }
+
+            toolBar.inflateMenu(R.menu.submission_list_menu)
+            val searchItem = toolBar.menu.findItem(R.id.action_search)
+            val searchView = searchItem.actionView as SearchView
+            searchView.maxWidth = Int.MAX_VALUE
+            searchView.queryHint = getString(R.string.search_title)
+            searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
+                override fun onQueryTextSubmit(query: String?) = false
+
+                override fun onQueryTextChange(newText: String?): Boolean {
+                    searchQuery = newText.orEmpty()
+                    showTasks()
+                    rvTasks.scrollToPosition(0)
+                    return true
+                }
+            })
+            // The centred title would sit under the expanded search field.
+            searchItem.setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
+                override fun onMenuItemActionExpand(item: MenuItem): Boolean {
+                    binding.title.visibility = View.GONE
+                    return true
+                }
+
+                override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
+                    binding.title.visibility = View.VISIBLE
+                    return true
+                }
+            })
 
             taskAdapter = AcTaskAdapter(this@AcTaskListActivity) { task ->
                 if (task.itemStatus == "in_progress" && task.logId != null) {
@@ -131,16 +164,8 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
                 }
 
                 taskListResult.observe(this@AcTaskListActivity) { response ->
-                    if (response.isSuccess && !response.data.isNullOrEmpty()) {
-                        rvTasks.visibility = View.VISIBLE
-                        emptyListContainer.visibility = View.GONE
-                        emptyListAnimation.pauseAnimation()
-                        taskAdapter.submitList(response.data)
-                    } else {
-                        rvTasks.visibility = View.GONE
-                        emptyListContainer.visibility = View.VISIBLE
-                        emptyListAnimation.playAnimation()
-                    }
+                    allTasks = if (response.isSuccess) response.data.orEmpty() else emptyList()
+                    showTasks()
                 }
 
                 scanResult.observe(this@AcTaskListActivity) { response ->
@@ -235,6 +260,26 @@ class AcTaskListActivity : AppCompatActivity(), AcCheckInBottomSheet.OnCheckInLi
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+    /** Shows allTasks narrowed by the search text: every word must hit some field of the unit. */
+    private fun showTasks() {
+        // The shimmer owns the screen while loading; the result observer calls this again.
+        if (viewModel.isLoading.value == true) return
+        val words = searchQuery.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tasks = if (words.isEmpty()) allTasks else allTasks.filter { t ->
+            val haystack = listOf(
+                t.acCode, t.location, t.detail, t.area, t.floor, t.brand, t.modelType,
+                t.assignedTechnician, t.scheduleName
+            ).joinToString(" ") { it.orEmpty() }.lowercase()
+            words.all { it in haystack }
+        }
+        binding.apply {
+            rvTasks.visibility = if (tasks.isEmpty()) View.GONE else View.VISIBLE
+            emptyListContainer.visibility = if (tasks.isEmpty()) View.VISIBLE else View.GONE
+            if (tasks.isEmpty()) emptyListAnimation.playAnimation() else emptyListAnimation.pauseAnimation()
+        }
+        taskAdapter.submitList(tasks)
+    }
+
     private fun showCheckInBottomSheet(
         itemId: Int,
         acCode: String?,
