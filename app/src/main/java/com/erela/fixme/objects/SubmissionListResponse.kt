@@ -8,7 +8,10 @@ data class SubmissionListResponse(
     @field:SerializedName("data")
     val data: List<DataItem>? = null,
     @field:SerializedName("message")
-    val message: String? = null
+    val message: String? = null,
+    // Sent only in paged mode (reportList with `page`).
+    @field:SerializedName("has_more")
+    val hasMore: Boolean? = null
 )
 
 data class DataItem(

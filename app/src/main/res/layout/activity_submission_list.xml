@@ -223,6 +223,16 @@
                 app:layout_constraintTop_toBottomOf="@+id/filterContainer"
                 tools:listitem="@layout/list_item_submission" />
 
+            <!-- Next page loading (infinite scroll); the shimmer above covers the first page. -->
+            <ProgressBar
+                android:id="@+id/nextPageLoading"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="@dimen/activity_horizontal_margin"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/emptyListContainer"
                 android:layout_width="match_parent"

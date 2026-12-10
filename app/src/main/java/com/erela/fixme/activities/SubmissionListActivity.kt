@@ -42,6 +42,10 @@ import java.util.Calendar
 import java.util.Locale
 
 class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmissionClickListener {
+    companion object {
+        private const val PAGE_SIZE = 20
+    }
+
     private val binding: ActivitySubmissionListBinding by lazy {
         ActivitySubmissionListBinding.inflate(layoutInflater)
     }
@@ -49,8 +53,9 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
         UserDataHelper(this@SubmissionListActivity).getUserData()
     }
     private lateinit var adapter: SubmissionRvAdapter
-    private var firstInit = true
-    private var selectedFilter = 100
+    private var selectedFilter = SubmissionListFilterBottomSheet.ON_PROGRESS
+    // What the list is filtered by; the sheet reports it apart from its own selection.
+    private var appliedFilter = SubmissionListFilterBottomSheet.ON_PROGRESS
     private var startDate = run {
         val cal = Calendar.getInstance()
         cal.set(Calendar.DAY_OF_MONTH, 1)
@@ -59,12 +64,18 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
     private var endDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(
         Calendar.getInstance().time
     )
-    private var selectedComplexity = ""
+    private var selectedComplexity = "All"
     private var selectedDepartment: String = ""
     private var submissionArrayList: ArrayList<DataItem?>? = ArrayList()
-    private var originalSubmissionArrayList: ArrayList<DataItem?>? = ArrayList()
-    private var listFilteredByStatusAndComplexity: ArrayList<DataItem?> = ArrayList()
     private var isScrollToTopButtonAnimating = false
+
+    // Infinite scroll: the server filters and pages (reportList with `page`), the phone appends.
+    private var currentPage = 0
+    private var hasMore = false
+    private var pageCall: Call<SubmissionListResponse>? = null
+    private var searchQuery = ""
+    private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val runSearch = Runnable { getSubmissionList() }
 
     @SuppressLint("NotifyDataSetChanged")
     private val activityResultLauncher: ActivityResultLauncher<Intent> = registerForActivityResult(
@@ -109,54 +120,14 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
             }
 
             override fun onQueryTextChange(newText: String?): Boolean {
-                filter(newText)
+                // Wait for a pause in typing, then ask the server: one request per search.
+                searchQuery = newText?.trim().orEmpty()
+                searchHandler.removeCallbacks(runSearch)
+                searchHandler.postDelayed(runSearch, 400)
                 return false
             }
         })
         return true
-    }
-
-    @SuppressLint("NotifyDataSetChanged")
-    private fun filter(text: String?) {
-        val filteredList: ArrayList<DataItem> = ArrayList()
-        if (text.isNullOrEmpty()) {
-            submissionArrayList?.clear()
-            submissionArrayList?.addAll(listFilteredByStatusAndComplexity)
-            adapter.notifyDataSetChanged()
-            binding.rvSubmission.setItemViewCacheSize(submissionArrayList?.size ?: 0)
-            binding.apply {
-                rvSubmission.visibility = View.VISIBLE
-                emptyListContainer.visibility = View.GONE
-            }
-            return
-        }
-        for (item in listFilteredByStatusAndComplexity) {
-            if (item?.requestNumber.toString().lowercase(Locale.getDefault())
-                    .contains(text.lowercase(Locale.getDefault())) ||
-                item?.caseTitle?.lowercase(Locale.getDefault())
-                    ?.contains(text.lowercase(Locale.getDefault())) == true ||
-                item?.description?.lowercase(Locale.getDefault())
-                    ?.contains(text.lowercase(Locale.getDefault())) == true ||
-                item?.fullName?.lowercase(Locale.getDefault())
-                    ?.contains(text.lowercase(Locale.getDefault())) == true
-            ) {
-                filteredList.add(item!!)
-            }
-        }
-        if (filteredList.isEmpty()) {
-            binding.apply {
-                rvSubmission.visibility = View.GONE
-                emptyListContainer.visibility = View.VISIBLE
-            }
-        }
-        submissionArrayList?.clear()
-        submissionArrayList?.addAll(filteredList)
-        adapter.notifyDataSetChanged()
-        binding.apply {
-            rvSubmission.visibility = View.VISIBLE
-            rvSubmission.setItemViewCacheSize(submissionArrayList?.size ?: 0)
-            emptyListContainer.visibility = View.GONE
-        }
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -185,6 +156,10 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
             rvSubmission.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     super.onScrolled(recyclerView, dx, dy)
+                    val lm = recyclerView.layoutManager as LinearLayoutManager
+                    if (dy > 0 && hasMore && pageCall == null &&
+                        lm.findLastVisibleItemPosition() >= adapter.itemCount - 5
+                    ) loadPage(currentPage + 1)
                     // Only update if not currently animating to prevent race conditions
                     if (!isScrollToTopButtonAnimating) {
                         val layoutManager = recyclerView.layoutManager as LinearLayoutManager
@@ -205,9 +180,6 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
             }
 
             swipeRefresh.setOnRefreshListener {
-                submissionArrayList?.clear()
-                adapter.notifyDataSetChanged()
-                rvSubmission.setItemViewCacheSize(submissionArrayList?.size ?: 0)
                 getSubmissionList()
                 swipeRefresh.isRefreshing = false
             }
@@ -352,182 +324,134 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
         }
     }
 
+    /** Start the list again from page 1 with the current department, filter and search. */
+    @SuppressLint("NotifyDataSetChanged")
     private fun getSubmissionList() {
+        pageCall?.cancel()
+        pageCall = null
+        currentPage = 0
+        hasMore = false
+        submissionArrayList?.clear()
+        adapter.notifyDataSetChanged()
         binding.apply {
-            loadingManager(true)
-            filterListButton.visibility = View.GONE
             emptyListContainer.visibility = View.GONE
-            try {
-                if (selectedDepartment != "") {
-                    InitAPI.getEndpoint.getSubmissionList(userData.id, selectedDepartment)
-                        .enqueue(object : Callback<SubmissionListResponse> {
-                            @SuppressLint("NotifyDataSetChanged")
-                            override fun onResponse(
-                                call: Call<SubmissionListResponse>,
-                                response: Response<SubmissionListResponse>
-                            ) {
-                                loadingManager(false)
-                                if (response.isSuccessful) {
-                                    if (response.body() != null) {
-                                        originalSubmissionArrayList?.clear()
-                                        if (response.body()?.data != null)
-                                            originalSubmissionArrayList?.addAll(response.body()?.data!!)
-                                        if (firstInit) {
-                                            filterList(
-                                                response.body()!!.data,
-                                                SubmissionListFilterBottomSheet.ON_PROGRESS,
-                                                startDate,
-                                                endDate,
-                                                "All"
-                                            )
-                                            selectedFilter =
-                                                SubmissionListFilterBottomSheet.ON_PROGRESS
-                                            selectedComplexity = "All"
-                                            firstInit = false
-                                        } else
-                                            filterList(
-                                                response.body()!!.data,
-                                                selectedFilter,
-                                                startDate,
-                                                endDate,
-                                                selectedComplexity
-                                            )
-                                        filterListButton.visibility = View.VISIBLE
-                                        filterListButton.setOnClickListener {
-                                            val bottomSheet = SubmissionListFilterBottomSheet(
-                                                this@SubmissionListActivity,
-                                                selectedFilter,
-                                                startDate,
-                                                endDate,
-                                                selectedComplexity,
-                                                supportFragmentManager
-                                            ).also {
-                                                with(it) {
-                                                    setOnFilterListener(object :
-                                                        SubmissionListFilterBottomSheet.OnFilterListener {
-                                                        override fun onFilter(
-                                                            filter: Int,
-                                                            selectedFilter: Int,
-                                                            startDate: String,
-                                                            endDate: String,
-                                                            selectedComplexity: String
-                                                        ) {
-                                                            // Store the dates for future filtering
-                                                            this@SubmissionListActivity.startDate =
-                                                                startDate
-                                                            this@SubmissionListActivity.endDate =
-                                                                endDate
-                                                            getSubmissionList()
-                                                            filterList(
-                                                                response.body()!!.data,
-                                                                filter,
-                                                                startDate,
-                                                                endDate,
-                                                                selectedComplexity
-                                                            )
-                                                            this@SubmissionListActivity.selectedFilter =
-                                                                selectedFilter
-                                                            this@SubmissionListActivity.selectedComplexity =
-                                                                selectedComplexity
-                                                        }
-                                                    })
-                                                }
-                                            }
-
-                                            if (bottomSheet.window != null)
-                                                bottomSheet.show()
-                                        }
-                                    }
-                                } else {
-                                    loadingManager(false)
-                                    CustomToast.getInstance(applicationContext)
-                                        .setMessage(
-                                            if (getString(R.string.lang) == "in")
-                                                "Terjadi kesalahan, silakan coba lagi."
-                                            else
-                                                "Something went wrong, please try again."
-                                        )
-                                        .setFontColor(
-                                            ContextCompat.getColor(
-                                                this@SubmissionListActivity,
-                                                R.color.custom_toast_font_failed
-                                            )
-                                        )
-                                        .setBackgroundColor(
-                                            ContextCompat.getColor(
-                                                this@SubmissionListActivity,
-                                                R.color.custom_toast_background_failed
-                                            )
-                                        ).show()
-                                    Log.e("ERROR", response.message())
-                                }
-                            }
-
-                            override fun onFailure(
-                                call: Call<SubmissionListResponse>,
-                                throwable: Throwable
-                            ) {
-                                loadingManager(false)
-                                CustomToast.getInstance(applicationContext)
-                                    .setMessage(
-                                        if (getString(R.string.lang) == "in")
-                                            "Terjadi kesalahan, silakan coba lagi."
-                                        else
-                                            "Something went wrong, please try again."
-                                    )
-                                    .setFontColor(
-                                        ContextCompat.getColor(
-                                            this@SubmissionListActivity,
-                                            R.color.custom_toast_font_failed
-                                        )
-                                    )
-                                    .setBackgroundColor(
-                                        ContextCompat.getColor(
-                                            this@SubmissionListActivity,
-                                            R.color.custom_toast_background_failed
-                                        )
-                                    ).show()
-                                throwable.printStackTrace()
-                            }
-                        })
-                } else {
-                    loadingManager(false)
-                    submissionArrayList?.clear()
-                }
-            } catch (exception: Exception) {
+            if (selectedDepartment == "") {
+                filterListButton.visibility = View.GONE
+                rvSubmission.visibility = View.VISIBLE
                 loadingManager(false)
-                CustomToast.getInstance(applicationContext)
-                    .setMessage(
-                        if (getString(R.string.lang) == "in")
-                            "Terjadi kesalahan, silakan coba lagi."
-                        else
-                            "Something went wrong, please try again."
-                    )
-                    .setFontColor(
-                        ContextCompat.getColor(
-                            this@SubmissionListActivity,
-                            R.color.custom_toast_font_failed
-                        )
-                    )
-                    .setBackgroundColor(
-                        ContextCompat.getColor(
-                            this@SubmissionListActivity,
-                            R.color.custom_toast_background_failed
-                        )
-                    ).show()
-                exception.printStackTrace()
+                return
             }
+            filterListButton.visibility = View.VISIBLE
+            filterListButton.setOnClickListener { openFilterSheet() }
+            updateFilterLabel(appliedFilter, selectedComplexity)
+        }
+        loadPage(1)
+    }
+
+    private fun openFilterSheet() {
+        val bottomSheet = SubmissionListFilterBottomSheet(
+            this@SubmissionListActivity,
+            selectedFilter,
+            startDate,
+            endDate,
+            selectedComplexity,
+            supportFragmentManager
+        ).also {
+            it.setOnFilterListener(object : SubmissionListFilterBottomSheet.OnFilterListener {
+                override fun onFilter(
+                    filter: Int,
+                    selectedFilter: Int,
+                    startDate: String,
+                    endDate: String,
+                    selectedComplexity: String
+                ) {
+                    this@SubmissionListActivity.startDate = startDate
+                    this@SubmissionListActivity.endDate = endDate
+                    this@SubmissionListActivity.appliedFilter = filter
+                    this@SubmissionListActivity.selectedFilter = selectedFilter
+                    this@SubmissionListActivity.selectedComplexity = selectedComplexity
+                    getSubmissionList()
+                }
+            })
+        }
+        if (bottomSheet.window != null) bottomSheet.show()
+    }
+
+    private fun loadPage(page: Int) {
+        if (page == 1) loadingManager(true) else binding.nextPageLoading.visibility = View.VISIBLE
+        val call = InitAPI.getEndpoint.getSubmissionListPage(
+            userData.id, selectedDepartment, page, PAGE_SIZE, appliedFilter,
+            selectedComplexity, startDate, endDate, searchQuery
+        )
+        pageCall = call
+        call.enqueue(object : Callback<SubmissionListResponse> {
+            override fun onResponse(
+                call: Call<SubmissionListResponse>,
+                response: Response<SubmissionListResponse>
+            ) {
+                if (call.isCanceled || call !== pageCall) return
+                pageCall = null
+                loadingManager(false)
+                binding.nextPageLoading.visibility = View.GONE
+                val body = response.body()
+                if (!response.isSuccessful || body == null) {
+                    Log.e("ERROR", response.message())
+                    showLoadError()
+                    return
+                }
+                val start = submissionArrayList?.size ?: 0
+                val items = body.data.orEmpty()
+                submissionArrayList?.addAll(items)
+                adapter.notifyItemRangeInserted(start, items.size)
+                currentPage = page
+                hasMore = body.hasMore == true
+                showEmptyStateIfNeeded()
+            }
+
+            override fun onFailure(call: Call<SubmissionListResponse>, throwable: Throwable) {
+                if (call.isCanceled || call !== pageCall) return
+                pageCall = null
+                loadingManager(false)
+                binding.nextPageLoading.visibility = View.GONE
+                throwable.printStackTrace()
+                showLoadError()
+            }
+        })
+    }
+
+    private fun showEmptyStateIfNeeded() {
+        binding.apply {
+            val empty = (submissionArrayList?.size ?: 0) == 0
+            rvSubmission.visibility = if (empty) View.GONE else View.VISIBLE
+            emptyListContainer.visibility = if (empty) View.VISIBLE else View.GONE
+            if (empty) emptyListAnimation.playAnimation()
         }
     }
 
-    @SuppressLint("NotifyDataSetChanged", "SetTextI18n")
-    private fun filterList(
-        submissionList: List<DataItem?>?,
-        filter: Int,
-        startDate: String,
-        endDate: String,
-        complexity: String
-    ) {
+    private fun showLoadError() {
+        CustomToast.getInstance(applicationContext)
+            .setMessage(
+                if (getString(R.string.lang) == "in")
+                    "Terjadi kesalahan, silakan coba lagi."
+                else
+                    "Something went wrong, please try again."
+            )
+            .setFontColor(
+                ContextCompat.getColor(
+                    this@SubmissionListActivity,
+                    R.color.custom_toast_font_failed
+                )
+            )
+            .setBackgroundColor(
+                ContextCompat.getColor(
+                    this@SubmissionListActivity,
+                    R.color.custom_toast_background_failed
+                )
+            ).show()
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun updateFilterLabel(filter: Int, complexity: String) {
         binding.apply {
             val filterText = SpannableStringBuilder()
             with(filterByText) {
@@ -649,200 +573,13 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
 
                 text = filterText
             }
-            when (filter) {
-                -1 -> {
-                    // All unfinished cases - apply date filter if provided
-                    submissionArrayList?.clear()
-                    if (submissionList != null) {
-                        for (i in submissionList.indices) {
-                            if (submissionList[i]?.status == 1 || submissionList[i]?.status == 11
-                                || submissionList[i]?.status == 2 || submissionList[i]?.status == 22
-                                || submissionList[i]?.status == 3 || submissionList[i]?.status == 30
-                                || submissionList[i]?.status == 31
-                            ) {
-                                if (dateChecker(
-                                        submissionList[i]?.inputDate.toString(),
-                                        startDate,
-                                        endDate
-                                    )
-                                ) {
-                                    if (complexity != "All") {
-                                        if (submissionList[i]?.complexity == complexity.lowercase(
-                                                Locale.getDefault()
-                                            )
-                                        )
-                                            submissionArrayList?.add(submissionList[i])
-                                    } else {
-                                        submissionArrayList?.add(submissionList[i])
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                -2 -> {
-                    // All finished cases - apply date filter
-                    submissionArrayList?.clear()
-                    if (submissionList != null) {
-                        for (i in submissionList.indices) {
-                            if (submissionList[i]?.status == 0 || submissionList[i]?.status == 4
-                                || submissionList[i]?.status == 5
-                            ) {
-                                if (dateChecker(
-                                        submissionList[i]?.inputDate.toString(),
-                                        startDate,
-                                        endDate
-                                    )
-                                ) {
-                                    if (complexity != "All") {
-                                        if (submissionList[i]?.complexity == complexity.lowercase(
-                                                Locale.getDefault()
-                                            )
-                                        )
-                                            submissionArrayList?.add(submissionList[i])
-                                    } else {
-                                        submissionArrayList?.add(submissionList[i])
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                100 -> {
-                    // All cases - apply date filter to all
-                    submissionArrayList?.clear()
-                    if (submissionList != null) {
-                        for (i in submissionList.indices) {
-                            if (submissionList[i]?.status == 1 || submissionList[i]?.status == 11
-                                || submissionList[i]?.status == 2 || submissionList[i]?.status == 22
-                                || submissionList[i]?.status == 3 || submissionList[i]?.status == 30
-                                || submissionList[i]?.status == 31
-                            ) {
-                                if (dateChecker(
-                                        submissionList[i]?.inputDate.toString(),
-                                        startDate,
-                                        endDate
-                                    )
-                                ) {
-                                    if (complexity != "All") {
-                                        if (submissionList[i]?.complexity == complexity.lowercase(
-                                                Locale.getDefault()
-                                            )
-                                        )
-                                            submissionArrayList?.add(submissionList[i])
-                                    } else {
-                                        submissionArrayList?.add(submissionList[i])
-                                    }
-                                }
-                            } else
-                                if (dateChecker(
-                                        submissionList[i]?.inputDate.toString(),
-                                        startDate,
-                                        endDate
-                                    )
-                                ) {
-                                    if (complexity != "All") {
-                                        if (submissionList[i]?.complexity == complexity.lowercase(
-                                                Locale.getDefault()
-                                            )
-                                        )
-                                            submissionArrayList?.add(submissionList[i])
-                                    } else {
-                                        submissionArrayList?.add(submissionList[i])
-                                    }
-                                }
-                        }
-                    }
-                }
-
-                else -> {
-                    // Specific status filter - apply date filter if applicable
-                    submissionArrayList?.clear()
-                    if (submissionList != null) {
-                        for (i in submissionList.indices) {
-                            if (submissionList[i]?.status == filter) {
-                                if (filter == 0 || filter == 4 || filter == 5
-                                ) {
-                                    if (dateChecker(
-                                            submissionList[i]?.inputDate.toString(),
-                                            startDate,
-                                            endDate
-                                        )
-                                    ) {
-                                        if (complexity != "All") {
-                                            if (submissionList[i]?.complexity == complexity.lowercase(
-                                                    Locale.getDefault()
-                                                )
-                                            )
-                                                submissionArrayList?.add(submissionList[i])
-                                        } else {
-                                            submissionArrayList?.add(submissionList[i])
-                                        }
-                                    }
-                                } else {
-                                    if (dateChecker(
-                                            submissionList[i]?.inputDate.toString(),
-                                            startDate,
-                                            endDate
-                                        )
-                                    ) {
-                                        if (complexity != "All") {
-                                            if (submissionList[i]?.complexity == complexity.lowercase(
-                                                    Locale.getDefault()
-                                                )
-                                            )
-                                                submissionArrayList?.add(submissionList[i])
-                                        } else {
-                                            submissionArrayList?.add(submissionList[i])
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            adapter.notifyDataSetChanged()
-            rvSubmission.setItemViewCacheSize(submissionArrayList?.size ?: 0)
-            listFilteredByStatusAndComplexity.clear()
-            listFilteredByStatusAndComplexity.addAll(submissionArrayList!!)
-            emptyListAnimation.playAnimation()
-            if (adapter.itemCount == 0) {
-                if (selectedDepartment == "") {
-                    rvSubmission.visibility = View.VISIBLE
-                    emptyListContainer.visibility = View.GONE
-                } else {
-                    rvSubmission.visibility = View.GONE
-                    emptyListContainer.visibility = View.VISIBLE
-                }
-            } else {
-                rvSubmission.visibility = View.VISIBLE
-                emptyListContainer.visibility = View.GONE
-            }
         }
     }
 
-    private fun dateChecker(date: String, startDate: String, endDate: String): Boolean {
-        val simpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-        val dateOnlyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val reportDate = simpleDateFormat.parse(date) ?: return false
-        // If no date filter is selected, accept all dates
-        if (startDate.isEmpty() && endDate.isEmpty()) {
-            return true
-        }
-        // Convert report date to yyyy-MM-dd format for comparison
-        val reportDateOnly = dateOnlyFormat.format(reportDate)
-        // The startDate and endDate are already in yyyy-MM-dd format from the filter
-        val start = startDate.ifEmpty { "1900-01-01" }
-        val end = endDate.ifEmpty { "2100-12-31" }
-
-        Log.e(
-            "DateChecker",
-            "Comparing reportDate: $reportDateOnly with start: $start and end: $end"
-        )
-        return reportDateOnly in start..end
+    override fun onDestroy() {
+        searchHandler.removeCallbacks(runSearch)
+        pageCall?.cancel()
+        super.onDestroy()
     }
 
     override fun onSubmissionClick(data: DataItem?) {

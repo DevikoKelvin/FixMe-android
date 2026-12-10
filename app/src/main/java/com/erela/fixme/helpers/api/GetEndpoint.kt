@@ -127,11 +127,19 @@ interface GetEndpoint {
         @Field("category_id") categoryId: Int
     ): Call<List<MaterialListResponse>>
 
+    /** One page, filtered and searched on the server (infinite scroll). */
     @FormUrlEncoded
     @POST("reportList")
-    fun getSubmissionList(
+    fun getSubmissionListPage(
         @Field("user_id") userId: Int,
-        @Field("department") department: String
+        @Field("department") department: String,
+        @Field("page") page: Int,
+        @Field("per_page") perPage: Int,
+        @Field("status") status: Int,
+        @Field("complexity") complexity: String,
+        @Field("start_date") startDate: String,
+        @Field("end_date") endDate: String,
+        @Field("search") search: String
     ): Call<SubmissionListResponse>
 
     @FormUrlEncoded
