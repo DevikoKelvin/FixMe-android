@@ -156,9 +156,9 @@ class SubmissionListActivity : AppCompatActivity(), SubmissionRvAdapter.OnSubmis
             rvSubmission.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     super.onScrolled(recyclerView, dx, dy)
-                    val lm = recyclerView.layoutManager as LinearLayoutManager
+                    // Load the next page only once the list is scrolled all the way down.
                     if (dy > 0 && hasMore && pageCall == null &&
-                        lm.findLastVisibleItemPosition() >= adapter.itemCount - 5
+                        !recyclerView.canScrollVertically(1)
                     ) loadPage(currentPage + 1)
                     // Only update if not currently animating to prevent race conditions
                     if (!isScrollToTopButtonAnimating) {
